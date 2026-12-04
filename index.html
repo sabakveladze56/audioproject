@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clap Lamp</title>
+<style>
+  :root {
+    --bg: #17141f; --ink: #d9d3ec; --muted: #9189ab; --panel: #221e2e; --line: #373048;
+    --accent: #a878ff; --glow: 0;
+    font-family: "Avenir Next", "Segoe UI", system-ui, sans-serif;
+  }
+  body[data-lamp="DIM"]    { --bg: #2b2342; --ink: #ece6fb; --muted: #aaa0c9; --panel: #352c52; --line: #4a3f6e; --glow: .4; }
+  body[data-lamp="BRIGHT"] { --bg: #f2edff; --ink: #281d4a; --muted: #675c8a; --panel: #ffffff; --line: #d8cff5; --glow: 1; }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink);
+    display: flex; justify-content: center; padding: 32px 16px 48px;
+    transition: background .7s, color .7s;
+  }
+  main { width: 100%; max-width: 440px; display: flex; flex-direction: column; gap: 28px; }
+
+  header { display: flex; justify-content: space-between; align-items: baseline; }
+  h1 { font-size: 1.25rem; font-weight: 600; margin: 0; }
+  .status { font-size: .85rem; color: var(--muted); display: flex; align-items: center; gap: 8px; }
+  .status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #d4566a; }
+  .status.ok::before { background: #3fb67a; }
+
+  .lamp { display: grid; place-items: center; padding: 28px 0 8px; text-align: center; }
+  .orb {
+    width: min(58vw, 240px); aspect-ratio: 1; border-radius: 50%;
+    border: 2px solid var(--line);
+    background: rgb(168 120 255 / var(--glow));
+    box-shadow: 0 0 calc(140px * var(--glow)) calc(34px * var(--glow)) rgb(168 120 255 / calc(.55 * var(--glow)));
+    transition: background .7s, box-shadow .7s, border-color .7s;
+  }
+  .lamp-state { margin: 22px 0 0; font-size: 2rem; font-weight: 600; letter-spacing: -.01em; }
+  .lamp-sub { margin: 4px 0 0; color: var(--muted); font-size: .9rem; }
+
+  section { display: flex; flex-direction: column; gap: 10px; }
+  h2 { font-size: .95rem; font-weight: 600; margin: 0; }
+  .hint { margin: 0; color: var(--muted); font-size: .85rem; line-height: 1.4; }
+
+  .seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; background: var(--panel);
+         border: 1px solid var(--line); border-radius: 12px; padding: 4px; gap: 4px; transition: background .7s, border-color .7s; }
+  .seg button {
+    font: inherit; font-size: .95rem; padding: 12px 8px; border: 0; border-radius: 9px;
+    background: transparent; color: var(--ink); cursor: pointer;
+  }
+  .seg button:hover { background: rgb(168 120 255 / .15); }
+  .seg button[aria-pressed="true"] { background: var(--accent); color: #1a1030; font-weight: 600; }
+  .seg button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+  .seg button:disabled { opacity: .45; cursor: not-allowed; }
+
+  ul { list-style: none; margin: 0; padding: 0; font-size: .85rem; }
+  li { display: grid; grid-template-columns: 4.5rem 3.5rem 1fr; gap: 8px; padding: 7px 0; border-top: 1px solid var(--line); }
+  li:first-child { border-top: 0; }
+  .t, .src { color: var(--muted); }
+  .empty { color: var(--muted); font-size: .85rem; }
+
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body data-lamp="OFF">
+<main>
+  <header>
+    <h1>Clap Lamp</h1>
+    <span class="status" id="status" role="status">Connecting…</span>
+  </header>
+
+  <div class="lamp">
+    <div class="orb" aria-hidden="true"></div>
+    <p class="lamp-state" id="lampState">Off</p>
+    <p class="lamp-sub" id="lampSub">Brightness 0 of 255</p>
+  </div>
+
+  <section>
+    <h2>Lamp</h2>
+    <div class="seg" id="lampControls">
+      <button data-cmd="OFF">Off</button>
+      <button data-cmd="DIM">Dim</button>
+      <button data-cmd="BRIGHT">Bright</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>Control mode</h2>
+    <div class="seg" id="modeControls">
+      <button data-cmd="MODE:CLAP">Clap</button>
+      <button data-cmd="MODE:VOICE">Voice</button>
+    </div>
+    <p class="hint" id="modeHint"></p>
+  </section>
+
+  <section>
+    <h2>Activity</h2>
+    <ul id="log"></ul>
+    <p class="empty" id="logEmpty">Nothing yet. Clap, speak, or press a button.</p>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const LABELS = { OFF: "Off", DIM: "Dim", BRIGHT: "Bright" };
+const HINTS = {
+  CLAP: "One clap turns the lamp on. Two claps turn it off.",
+  VOICE: "Say “turn on”, “turn off”, “dim” or “bright”.",
+};
+
+async function send(cmd) {
+  try {
+    await fetch("/api/command", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cmd }),
+    });
+    setTimeout(refresh, 150);
+  } catch (e) { /* the status indicator shows the lost connection on the next poll */ }
+}
+
+document.querySelectorAll(".seg button").forEach((b) =>
+  b.addEventListener("click", () => send(b.dataset.cmd))
+);
+
+function render(s) {
+  const status = $("status");
+  const ready = s.connected && s.mode;
+  status.className = "status" + (ready ? " ok" : "");
+  status.textContent = !s.connected ? "Bridge starting…"
+                     : !s.mode ? "Waiting for the ESP32"
+                     : "Connected";
+
+  document.body.dataset.lamp = s.lamp;
+  $("lampState").textContent = LABELS[s.lamp] || s.lamp;
+  $("lampSub").textContent = `Brightness ${s.duty} of 255`;
+
+  document.querySelectorAll("#lampControls button").forEach((b) => {
+    b.setAttribute("aria-pressed", b.dataset.cmd === s.lamp);
+    b.disabled = !ready;
+  });
+  document.querySelectorAll("#modeControls button").forEach((b) => {
+    b.setAttribute("aria-pressed", b.dataset.cmd === "MODE:" + s.mode);
+    b.disabled = !ready;
+  });
+  $("modeHint").textContent = HINTS[s.mode] || "Start the Wokwi simulation to connect the ESP32.";
+
+  const log = $("log");
+  log.replaceChildren(...s.log.map((e) => {
+    const li = document.createElement("li");
+    for (const [cls, text] of [["t", e.time], ["src", e.source], ["", e.text]]) {
+      const span = document.createElement("span");
+      if (cls) span.className = cls;
+      span.textContent = text;
+      li.append(span);
+    }
+    return li;
+  }));
+  $("logEmpty").hidden = s.log.length > 0;
+}
+
+async function refresh() {
+  try {
+    const res = await fetch("/api/state", { cache: "no-store" });
+    render(await res.json());
+  } catch (e) {
+    $("status").className = "status";
+    $("status").textContent = "Bridge not running";
+  }
+}
+
+refresh();
+setInterval(refresh, 700);
+</script>
+</body>
+</html>
